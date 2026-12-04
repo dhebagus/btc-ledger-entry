@@ -7,12 +7,14 @@ A slow-trend trading bot for "BTC Ledger: Trade 14 Assets, Keep the Most BTC"
   candle per line on stdin, answers one JSON decision per line on stdout.
 - `STRATEGY.md` — how it decides, with backtest numbers.
 
-Strategy (v2): per asset, a trend engine buys 45% of total holdings when
-EMA(24) is above EMA(96) and the last 48 candles rose more than 1% (no trend
-entries at step 216 or later), and a washout engine buys 33% when the last 24
-candles fell at least 1.3% inside an intact long regime and the last 6 turn
-up; sell 100% on the EMA cross back down; wait 48 steps after an exit.
+Strategy (v3): per asset, a trend engine buys 51% of total holdings when
+EMA(24) is above EMA(96) and the last 48 candles rose more than 0.8% (no
+trend entries at step 216 or later; sell 100% on the EMA cross back down),
+and a washout engine buys 29% when the last 24 candles fell at least 1.6%
+inside an intact long regime and the last 6 turn up. Washout positions are
+not cross-sold — they ride to the end of the window, guarded only by a 6%
+catastrophe stop. Wait 48 steps after an exit before re-entering.
 
-Practice-window backtest (exact replay of the house engine): score 1.06594
-(final BTC 1.09128, worst drawdown 2.32%, 5 trades, 0.00824 BTC fees);
-first half 0.99898, second half 1.02909, time-reversed 0.99312.
+Practice-window backtest (exact replay of the house engine): score 1.07398
+(final BTC 1.09457, worst drawdown 1.88%, 3 trades, 0.00626 BTC fees);
+first half 0.99441, second half 1.03183, time-reversed 0.99395.
