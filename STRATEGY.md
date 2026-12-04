@@ -1,6 +1,6 @@
-# STRATEGY.md — BTC Ledger bot (v3)
+# STRATEGY.md — BTC Ledger bot (v4)
 
-## The idea in one line
+## The idea in one line (v3)
 
 Round 2 kept v2's two engines and removed the one exit that was costing
 money: in v2 the EMA cross sold the first dip position at step 180 and the
@@ -8,6 +8,44 @@ washout engine bought it back at 181 — a 0.6% fee round trip that re-entered
 smaller. In v3 a dip position rides to the end of the window, the trend
 engine enters earlier and bigger, and the washout entries land deeper in
 the dip. Three trades, no churn.
+
+## Round 3 (v4) — the two-asset book
+
+Applied on Pakdhe's direct order to keep chasing top 1 after v3 landed at
+1.07398, a hair under the 1.075 target. Round 3 concentrates the book on
+the two assets that actually paid, and re-tunes the entries around them.
+The bookkeeping discipline (house-mirrored integer fills, reserved spends,
+settle-at-next-open) is unchanged from v3; what changed is the book:
+
+- **SOL is dropped from the book.** Its washout entry was the weakest leg;
+  the capital it held earns more split between RAY and ETH.
+- **RAY washout sizes 34%**, with a wider washout window: the drop is
+  measured over **28 candles** and the turn up confirmed over **8 candles**.
+- **ETH takes the remaining balance (~65%)** through the trend engine,
+  whose confirmation is faster than v3's: the return window is **40
+  candles** and the slow regime EMA is **88**.
+- **The 1% haircut on the balance cap is removed** (the cap fraction is
+  now 100/100): sizing uses the full free balance, still net of spends
+  reserved by buys waiting to fill, so the bot's ledger cannot desync
+  from the house's.
+
+Backtest (practice window, house rules replayed exactly; the replica
+reproduces the official grade-local numbers for v1–v3 to the pBTC):
+
+| window | final BTC | worst DD | score | trades |
+|---|---|---|---|---|
+| full practice (288 steps) | 1.09784 | 1.77% | **1.07837** | 2 |
+| first half (144 steps) | — | — | 0.99318 | — |
+| second half (144 steps) | — | — | 1.04201 | — |
+| time-reversed (bear stress) | — | — | 0.99330 | — |
+
+That is **+0.44% over v3** (1.07398 → 1.07837), with every robustness
+window still at or above 0.99 and drawdown down to 1.77%. Two trades do
+all the work: one RAY washout entry and one ETH trend entry.
+
+The sections below are the v3 record, kept for the design history; where
+they describe sizing, filters, or the three-asset split, round 3 above
+supersedes them.
 
 ## Rules of the game (from competition.yaml)
 
