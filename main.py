@@ -46,7 +46,9 @@ Params (global dict, optional per-asset overrides under key 'per_asset'):
   guard          flatten all + pause if equity < peak equity*(1-guard) (None=off)
   guard_pause    global steps to pause entries after a guard flatten
 """
-from feed import UNIVERSE
+# Self-contained: stdlib only, no local module imports. The traded universe
+# is defined inline here (identical to the research harness's constant).
+UNIVERSE = ("ETH", "SOL", "RAY")
 
 STEP_MS = 900_000
 START = 10**12
