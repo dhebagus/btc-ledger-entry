@@ -1,89 +1,85 @@
-"""Parameterized v3 bot family (round 2). BotV2 bookkeeping + new modules:
-  grace          asset-steps after an entry fill during which the EMA
-                 cross-exit does not fire (a washout entry decided one step
-                 before a cross must not be stillborn)
-  trail_arm      the plain `trail` exit only arms once peak close reaches
-                 entry * (1 + trail_arm) (None = v2 behaviour, always on)
-  wash_add       second washout tranche: while a washout position is open
-                 and the close falls wash_add_drop below the average entry
-                 and the last 6 candles turn up, add wash_add_pct once
-                 (wash_add_cd asset-steps after the washout entry)
-  conc_pct/conc_ret  concentration sizing: a trend entry whose ret_n return
-                 is at least conc_ret while no other asset holds a position
-                 sizes at conc_pct instead of buy_pct (None = off)
-  wash_conc_pct  same idea for washout entries (only-position bonus)
-"""
-"""Parameterized v2 bot family. Same house-mirrored bookkeeping discipline as
-v1 (settle pending at the asset's next line, reserved spends, balance-capped
-sizing with a haircut), incremental EMAs identical in value to v1's batch EMA.
+# BTC Ledger bot v4: the two-asset book -- RAY washout (dip) entries that
+# ride, ETH trend entries with faster confirmation, SOL dropped.
+#
+# What changed against v3 (full write-up in STRATEGY.md, round 3):
+#   1. SOL is dropped from the book: its washout entry was the weakest
+#      leg, and the capital earns more split between RAY and ETH. SOL
+#      lines are still read and answered (hold) and its state is kept,
+#      but both entry engines are disabled for it (see PARAMS.per_asset).
+#   2. RAY washout sizes 34% (was 29%), with a wider washout window: the
+#      drop is measured over 28 candles (was 24) and the turn up over 8
+#      candles (was 6).
+#   3. ETH trend entries size 71% of total holdings -- the balance cap
+#      below lands them at ~65% once the RAY spend is reserved -- with
+#      faster confirmation: the return window is 40 candles (was 48) and
+#      the slow regime EMA is 88 (was 96).
+#   4. The 1% haircut on the balance cap is removed: sizing uses the full
+#      free balance, still net of spends reserved by buys waiting to
+#      fill, so the bot's ledger cannot desync from the house's.
+#
+# The strategy core is the parameterized v3-family engine (BotV4 below)
+# with the round-3 parameters embedded as constants in PARAMS -- not the
+# family's generic defaults. The bookkeeping discipline is unchanged
+# from v3: house-mirrored integer fills, reserved spends, settle at the
+# asset's next candle open, balance-capped sizing.
+#
+# Protocol (agent-fun/btc-ledger/v1): one JSON candle per line on stdin,
+# exactly one JSON decision per line on stdout, in lockstep, exit at EOF.
+# Prices are decimal integer strings in pBTC (10^-12 BTC) per whole unit.
+# Fill accounting mirrors the house rules exactly (integer pBTC, 0.3% fee,
+# fills at the asset's next candle open), so the bot's own view of its
+# balance and positions is the house's. Pure function of the candle lines:
+# no randomness, no clock, no network -- the two grading runs agree.
 
-Params (global dict, optional per-asset overrides under key 'per_asset'):
-  fast, slow     EMA periods
-  ret_n          return-confirmation window (candles)
-  ret_min        min return over ret_n to enter (float, e.g. 0.01)
-  spread         min fast/slow EMA spread to enter (float, 0 = off)
-  buy_pct        entry size, % of total holdings
-  cooldown       asset-steps after an exit before re-entry
-  trail          exit if close <= peak close since entry * (1-trail) (None=off)
-  stop           exit if close <= avg entry fill * (1-stop) (None=off)
-  fade_n/fade_min exit if return over fade_n candles < fade_min (None=off)
-  fade_early     if set, the fade exit only applies within this many
-                 asset-steps after the entry fill (None = always)
-  last_entry     no new entries at bot-step >= this (None = off); the final
-                 window is a fixed 288 steps, so a late entry cannot earn
-                 back its 0.6% round-trip fee
-  breadth        min number of assets (of 3) whose fast EMA is above their
-                 slow EMA for any entry (0/1 = off): entries only in a
-                 market-wide trend, not an isolated spike
-  mode           'cross' (fast/slow EMA cross state) or 'pxema' (price vs
-                 slow EMA with hysteresis bands band_in/band_out)
-  wash           washout re-entry module (0 = off): in a long regime (close
-                 above slow EMA * (1 - wash_band)), after a drop of wash_drop
-                 over 24 candles, buy wash_pct when the last 6 candles turn
-                 up; wash_cd asset-steps between washout entries
-  add_pct        pyramid add size (0=off), add_n/add_min its confirmation,
-                 add_gap min asset-steps between adds, max_adds cap
-  guard          flatten all + pause if equity < peak equity*(1-guard) (None=off)
-  guard_pause    global steps to pause entries after a guard flatten
-"""
-# Self-contained: stdlib only, no local module imports. The traded universe
-# is defined inline here (identical to the research harness's constant).
-UNIVERSE = ("ETH", "SOL", "RAY")
+import json
+import sys
 
 STEP_MS = 900_000
 START = 10**12
 SCALE = 10**12
 HAIR_NUM, HAIR_DEN = 100, 100  # buy cap: fraction of free balance usable
 
-DEFAULTS = dict(
-    fast=24, slow=96, ret_n=48, ret_min=0.01, spread=0.0, buy_pct=33,
+UNIVERSE = ("ETH", "SOL", "RAY")
+
+HOLD = {"action": "hold"}
+
+# Round-3 (v4) parameters, embedded. The base set is v3's tuning with the
+# round-3 changes (trend size 71, washout size 34, haircut removed);
+# per-asset overrides concentrate the book: ETH confirms faster, the RAY
+# washout window widens, and SOL never enters (washout off, and the
+# last_entry gate at step 0 closes its trend engine too).
+PARAMS = dict(
+    fast=24, slow=96, ret_n=48, ret_min=0.008, spread=0.0, buy_pct=71,
     cooldown=48, trail=None, stop=None, fade_n=None, fade_min=0.0,
     add_pct=0, add_n=24, add_min=0.01, add_gap=12, max_adds=0,
-    guard=None, guard_pause=96, fade_early=None, last_entry=None, breadth=0,
+    guard=None, guard_pause=96, fade_early=None, last_entry=216, breadth=0,
     mode="cross", band_in=0.0, band_out=0.0,
-    wash=0, wash_drop=0.025, wash_band=0.02, wash_pct=33, wash_cd=48,
-    wash_stop=None, wash_trail=None, wash_trail_arm=0.06,
+    wash=1, wash_drop=0.016, wash_band=0.03, wash_pct=34, wash_cd=48,
+    wash_stop=0.06, wash_trail=None, wash_trail_arm=0.06,
     grace=0, trail_arm=None, wash_add_pct=0, wash_add_drop=0.01,
     wash_add_cd=12, conc_pct=None, conc_ret=0.03, wash_conc_pct=None,
-    wash_hl=0, wash_bounce=0.0, wash_noexit=0, wash_drop_n=24, wash_turn_n=6,
+    wash_hl=0, wash_bounce=0.0, wash_noexit=1, wash_drop_n=24, wash_turn_n=6,
     rotate=0, rotate_pct=24, rotate_window=6, rotate_chase=0.015,
     early=0, early_mid=48, early_ret=0.02, early_ret48=0.0,
     early_pct=None, early_stop=0.03, early_es_min=None,
+    per_asset={
+        "ETH": dict(ret_n=40, slow=88),
+        "RAY": dict(wash_drop_n=28, wash_turn_n=8),
+        "SOL": dict(wash=0, last_entry=0),
+    },
 )
 
 
 class BotV4:
-    def __init__(self, params=None):
-        p = dict(DEFAULTS)
-        if params:
-            p.update(params)
+    def __init__(self):
+        p = dict(PARAMS)
         self.p = p
         self.per = {}
         for a in UNIVERSE:
             q = dict(p)
             q.pop("per_asset", None)
-            if params and "per_asset" in params and a in params["per_asset"]:
-                q.update(params["per_asset"][a])
+            if a in PARAMS["per_asset"]:
+                q.update(PARAMS["per_asset"][a])
             self.per[a] = q
         self.balance = START
         self.reserved = 0
@@ -491,3 +487,56 @@ class BotV4:
         ):
             bpct = q["conc_pct"]
         return self._buy(st, t, bpct)
+
+
+def main():
+    bot = BotV4()
+    first_t = None
+    out = sys.stdout
+    for raw in sys.stdin.buffer:
+        line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+        try:
+            c = json.loads(line)
+        except ValueError:
+            out.write('{"action":"hold"}\n')
+            out.flush()
+            continue
+        if not isinstance(c, dict):
+            out.write('{"action":"hold"}\n')
+            out.flush()
+            continue
+        asset = c.get("asset")
+        t = c.get("t")
+        open_s = c.get("open")
+        close_s = c.get("close")
+        if (
+            asset not in UNIVERSE
+            or type(t) is not int
+            or not isinstance(open_s, str)
+            or not open_s.isascii()
+            or not open_s.isdigit()
+            or not isinstance(close_s, str)
+            or not close_s.isascii()
+            or not close_s.isdigit()
+            or len(open_s) > 20
+            or len(close_s) > 20
+        ):
+            out.write('{"action":"hold"}\n')
+            out.flush()
+            continue
+
+        if first_t is None:
+            first_t = t
+        step = (t - first_t) // STEP_MS
+
+        d = bot.decide(
+            step,
+            {"asset": asset, "t": t, "o": int(open_s), "c": int(close_s)},
+        )
+        decision = HOLD if d is None else {"action": d[0], "pct": d[1]}
+        out.write(json.dumps(decision, separators=(",", ":")) + "\n")
+        out.flush()
+
+
+if __name__ == "__main__":
+    main()
